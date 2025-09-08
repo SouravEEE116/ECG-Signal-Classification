@@ -1,0 +1,211 @@
+1 ##INSTALL & IMPORT LIBRARIES
+!pip install wfdb
+!pip install pywavelets
+!pip install scikit-learn
+
+import os
+import numpy as np
+import matplotlib.pyplot as plt
+import pywt
+import wfdb
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import LabelEncoder
+import tensorflow as tf
+from tensorflow.keras.models import Sequential
+from tensorflow.keras.layers import Dense, Flatten, Conv2D, MaxPooling2D, Dropout
+
+2 ##DOWNLOAD THE ECG DATASET
+dataset_path = '/content/mitbih'
+if not os.path.exists(dataset_path):
+    os.makedirs(dataset_path)
+    !wget -r -N -c -np -q https://physionet.org/files/mitdb/1.0.0/ -P /content/mitbih
+    print("Dataset downloaded successfully!")
+
+# List of MIT-BIH ECG records we will use
+record_list = ['100', '101', '102', '103', '104', '105']
+3 ##LOAD AND PREPROCESS THE ECG DATA
+def load_ecg_signals(record_list, path='/content/mitbih/physionet.org/files/mitdb/1.0.0/'):
+    """Load the ECG signals from PhysioNet dataset."""
+    signals, labels = [], []
+    for record in record_list:
+        # Read the signal and annotations
+        record_path = os.path.join(path, record)
+        signal, fields = wfdb.rdsamp(record_path)
+        annotation = wfdb.rdann(record_path, 'atr')
+
+        # Extracting beats and labels
+        for i, idx in enumerate(annotation.sample): # Use enumerate to get the index
+            if idx > 90 and idx < len(signal) - 90:  # Avoid start and end points
+                beat = signal[idx-90:idx+90, 0]  # Extracting 180 sample window
+                signals.append(beat)
+                labels.append(annotation.symbol[i]) # Access label using the index 'i'
+
+    return np.array(signals), np.array(labels)
+
+# Load the signals and labels
+signals, labels = load_ecg_signals(record_list)
+
+# Print summary of the data
+print(f"Total number of ECG beats: {len(signals)}")
+print(f"Unique labels in dataset: {np.unique(labels)}")
+##DISPLAY ECG SIGNAL BEFORE AND AFTER CWT
+# Let's take the first ECG signal from the dataset as an example
+ecg_signal = signals[0]  # Choose the first ECG signal
+
+# Plot the raw ECG signal (time domain)
+plt.figure(figsize=(6, 4))
+plt.plot(ecg_signal)
+
+plt.xlabel("Time (samples)")
+plt.ylabel("Amplitude")
+plt.show()
+4 ## APPLY CONTINUOUS WAVELET TRANSFORM (CWT)
+def cwt_transform(signals, wavelet='morl', scale_range=(1, 30)):
+    """Convert ECG signals into Continuous Wavelet Transform (CWT) images."""
+    cwt_images = []
+    for signal in signals:
+        coef, freqs = pywt.cwt(signal, np.arange(scale_range[0], scale_range[1]), wavelet)
+        cwt_images.append(coef)
+    return np.array(cwt_images)
+
+# Apply CWT to the signals
+cwt_images = cwt_transform(signals)
+
+# Check the shape of CWT images
+print(f"Shape of CWT Images: {cwt_images.shape} (samples, scales, time)")
+
+# Reshape for input to CNN (add a channel dimension)
+cwt_images = cwt_images[:, :, :, np.newaxis]
+
+# Plot an example CWT of an ECG signal (Figure 2)
+plt.figure(figsize=(6, 4))
+plt.imshow(cwt_images[0].squeeze(), cmap='jet', aspect='auto')
+
+plt.colorbar()
+plt.show()
+
+5 # # ENCODE LABELS AND SPLIT DATASET
+# Encode class labels as integers
+label_encoder = LabelEncoder()
+encoded_labels = label_encoder.fit_transform(labels)
+
+# Split the dataset into training and testing
+X_train, X_test, y_train, y_test = train_test_split(cwt_images, encoded_labels, test_size=0.2, random_state=42)
+
+6 # #BUILD THE DNN (CNN) MODEL
+def build_dnn_model(input_shape):
+    """Build a CNN for ECG classification."""
+    model = Sequential([
+        Conv2D(32, (3, 3), activation='relu', input_shape=input_shape),
+        MaxPooling2D((2, 2)),
+        Conv2D(64, (3, 3), activation='relu'),
+        MaxPooling2D((2, 2)),
+        Conv2D(128, (3, 3), activation='relu'),
+        Flatten(),
+        Dense(128, activation='relu'),
+        Dropout(0.5),
+        Dense(len(np.unique(y_train)), activation='softmax')  # Multi-class classification
+    ])
+    return model
+
+# Build and compile the model
+input_shape = X_train.shape[1:]
+model = build_dnn_model(input_shape)
+
+# Compile the model
+model.compile(optimizer='adam', loss='sparse_categorical_crossentropy', metrics=['accuracy'])
+
+# Print the model summary (Figure 4)
+model.summary()
+
+7 # #TRAIN THE MODEL
+history = model.fit(X_train, y_train, epochs=10, validation_data=(X_test, y_test), batch_size=32)
+
+8 ## EVALUATE THE MODEL
+# Evaluate on the test set
+test_loss, test_acc = model.evaluate(X_test, y_test)
+print(f"Test Accuracy: {test_acc * 100:.2f}%")  # Figure 5
+
+9 ##METRICS CALCULATION
+from sklearn.metrics import confusion_matrix, classification_report, accuracy_score, precision_score, recall_score, f1_score
+import seaborn as sns
+import pandas as pd
+
+#Predict the labels for the test set
+y_pred = np.argmax(model.predict(X_test), axis=1)
+
+#Confusion Matrix
+cm = confusion_matrix(y_test, y_pred)
+plt.figure(figsize=(10,8))
+sns.heatmap(cm, annot=True, fmt='d', cmap='Blues', xticklabels=label_encoder.classes_, yticklabels=label_encoder.classes_)
+
+
+plt.ylabel('True Label')
+plt.show()
+
+#Classification Report (Precision, Recall, F1-score)
+report_dict = classification_report(y_test, y_pred, target_names=label_encoder.classes_, output_dict=True)
+report_df = pd.DataFrame(report_dict).transpose()
+
+# Format the classification report as a table
+print("\n🔍 Classification Report (as a table):\n")
+display(report_df)
+
+#Global Metrics
+accuracy = accuracy_score(y_test, y_pred)
+precision = precision_score(y_test, y_pred, average='weighted')
+recall = recall_score(y_test, y_pred, average='weighted')
+f1 = f1_score(y_test, y_pred, average='weighted')
+
+# Create a DataFrame to store the global metrics
+global_metrics_df = pd.DataFrame({
+    'Metric': ['Accuracy', 'Precision', 'Recall', 'F1-Score'],
+    'Value (%)': [accuracy * 100, precision * 100, recall * 100, f1 * 100]
+})
+
+#Display Global Metrics as a Table
+print("\n🎯 Global Metrics Table:\n")
+display(global_metrics_df)
+
+10 ##PLOT TRAINING HISTORY
+# Plot training accuracy and loss
+plt.figure(figsize=(12, 4))
+
+# Accuracy plot (Figure 5)
+plt.subplot(1, 2, 1)
+plt.plot(history.history['accuracy'], label='Train Accuracy')
+plt.plot(history.history['val_accuracy'], label='Val Accuracy')
+plt.xlabel('Epoch')
+plt.ylabel('Accuracy')
+plt.legend()
+plt.show()
+
+# Plot training accuracy and loss
+plt.figure(figsize=(12, 4))
+# Loss plot (Figure 6)
+plt.subplot(1, 2, 2)
+plt.plot(history.history['loss'], label='Train Loss')
+plt.plot(history.history['val_loss'], label='Val Loss')
+
+plt.xlabel('Epoch')
+plt.ylabel('Loss')
+plt.legend()
+
+plt.show()
+
+11 ##PREDICTIONS ON TEST DATA
+# Make predictions on some test samples
+predictions = model.predict(X_test[:10])
+predicted_classes = np.argmax(predictions, axis=1)
+
+# Display predictions and true labels (Figure 8)
+for i in range(10):
+    plt.figure(figsize=(4, 2))
+    plt.imshow(X_test[i].squeeze(), cmap='gray')
+    plt.title(f"Pred: {label_encoder.inverse_transform([predicted_classes[i]])[0]} | True: {label_encoder.inverse_transform([y_test[i]])[0]}")
+    plt.axis('off')
+    plt.show()
+
+
+
+
